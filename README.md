@@ -1,257 +1,156 @@
-# MediScan - Medicine Verification System
+# OriginMark
 
-A comprehensive medicine verification system using QR codes, built with React, Node.js, MongoDB, and Clerk authentication.
+Product authentication for fast-growing D2C brands. OriginMark prints a unique,
+cryptographically signed code on every unit you ship (protein powder, supplements,
+skincare, anything). Shoppers scan it to check the pack is genuine, with no app and
+no login. You see where copies show up.
 
-## Features
+> This is v2, a rebuild of the earlier MediScan pharma prototype. The old code is
+> still in git history on `main` before this change.
 
-- 🔐 **Clerk Authentication** - Secure user authentication and authorization
-- 💊 **Medicine Registration** - Manufacturers can register medicine batches
-- 📦 **Ownership Transfer** - Track medicine through supply chain
-- 🔍 **QR Verification** - Public verification of medicine authenticity
-- 📊 **Admin Dashboard** - Monitor scan logs and block counterfeit medicines
-- 🗄️ **MongoDB Storage** - Persistent data storage with Mongoose ODM
+## What it does
 
-## Tech Stack
+| For shoppers | For brands |
+| --- | --- |
+| Scan the QR on the pack and see the product, batch and dates | Separate workspace per brand, with owner / admin / viewer roles |
+| Get a clear verdict: genuine, already claimed, seen in several cities, recalled, or fake | Add any product with free-form details (flavour, size, net weight…) |
+| Claim the pack so nobody else can reuse the code | Create a batch and get one signed code per unit; download print-ready PDF labels or CSV |
+| See the city and time of earlier scans of the same code | Upload many batches at once from CSV |
+| Optionally leave a phone number, only with consent | Dashboard: scans by city, scans over time, hotspot map, duplicate alerts |
+| | Recall a batch; export consented customer phones |
 
-### Frontend
-- React 19.2.3
-- TypeScript
-- Vite
-- Tailwind CSS 4.x
-- Clerk React SDK
-- Lucide Icons
+### How a code works
 
-### Backend
-- Node.js
-- Express 5.x
-- MongoDB with Mongoose
-- Clerk Node.js SDK
-- QRCode generation
-- Crypto for QR signature verification
+Each brand gets its own Ed25519 key pair when the workspace is created. The private
+key is encrypted at rest with `MASTER_ENCRYPTION_KEY`. Every unit gets a random
+96-bit serial, and the printed code is
 
-## Prerequisites
-
-- Node.js (v16 or higher)
-- MongoDB (local or Atlas)
-- Clerk account (free tier available)
-
-## Setup Instructions
-
-### 1. Clone the Repository
-
-```bash
-git clone <repository-url>
-cd MediScan
+```
+<kid>.<serial>.<signature>      e.g.  r-S40bXO.LliFETHYpHY83rWL.49HmSPw9…
 ```
 
-### 2. Set Up Clerk
+where `signature = Ed25519(brandKey, "om1|<kid>|<serial>")`. The QR encodes
+`PUBLIC_SCAN_BASE_URL/s/<code>`.
 
-1. Go to [Clerk.com](https://clerk.com) and create a free account
-2. Create a new application
-3. Copy your **Publishable Key** and **Secret Key**
+- Codes can't be guessed or minted without the brand's private key.
+- A forged or edited code fails verification, and the brand gets a "forged code" alert.
+- Anyone with the brand's public key (Settings → Signing key) can verify a code offline.
 
-### 3. Backend Setup
+### How duplicates are caught
+
+A signed code can still be photocopied, so every scan is recorded with an
+approximate city and time:
+
+1. **First scan** → "Genuine product", with a button to claim it.
+2. **Claim** → the unit is tied to the claimer's browser (a random device ID,
+   stored only as a keyed hash). Claiming is atomic, so only one person wins.
+3. **A different device scans a claimed code** → "This code was already claimed in
+   Mumbai on 16 Dec", plus an alert on the brand dashboard.
+4. **The same code appears in N different cities** (default 2, configurable) →
+   "Scanned in several cities" and a `multi_city` alert.
+5. **Recalled batch** → shoppers are told not to use it.
+
+Rescans from the same device within 10 minutes don't count twice.
+
+## Project layout
+
+```
+server/                 Express 5 + TypeScript API (MongoDB / Mongoose)
+  src/config/env.ts       validated env config, fails fast on missing secrets
+  src/middleware/         auth (Clerk), tenant isolation, validation, errors
+  src/modules/
+    brands/               workspaces, members, signing keys
+    products/             generic product model
+    batches/              batch creation, CSV import, PDF/CSV code export
+    codes/                Ed25519 code format, signing and verification
+    scans/                public scan + claim endpoints, duplicate logic
+    dashboard/ alerts/ customers/
+  test/                   Vitest + Supertest against a real (in-memory) MongoDB
+web/                    React 19 + Vite + Tailwind 4 + TypeScript
+  src/pages/ScanPage.tsx  public, no-login scan page (/s/:code)
+  src/pages/console/      brand console behind Clerk sign-in (/app)
+```
+
+## Running locally
+
+Requirements: Node 20+, MongoDB (local or Atlas), a free [Clerk](https://clerk.com) app.
 
 ```bash
-cd backend
 npm install
-```
 
-Create/update `.env` file in `backend/` directory:
+# 1. API config
+cp server/.env.example server/.env
+npm run keys:generate --workspace server   # paste the two lines into server/.env
+# then fill in MONGODB_URI and the Clerk keys
 
-```env
-PORT=5000
-MONGO_URL=mongodb://127.0.0.1:27017/pharma_noblock
-QR_SECRET=YOUR_RANDOM_SECRET_KEY_FOR_QR
-JWT_SECRET=YOUR_JWT_SECRET_FOR_FALLBACK
+# 2. Web config
+cp web/.env.example web/.env.local          # add VITE_CLERK_PUBLISHABLE_KEY
 
-# Clerk Configuration
-CLERK_SECRET_KEY=your_clerk_secret_key_here
-CLERK_PUBLISHABLE_KEY=your_clerk_publishable_key_here
-
-# Optional: Frontend URL for CORS
-FRONTEND_URL=http://localhost:5173
-```
-
-**Set up user roles in Clerk:**
-1. In Clerk Dashboard, go to Users
-2. Click on a user
-3. Go to "Metadata" tab
-4. Add public metadata:
-   ```json
-   {
-     "role": "MANUFACTURER"
-   }
-   ```
-   Available roles: `MANUFACTURER`, `DISTRIBUTOR`, `PHARMACY`, `CUSTOMER`, `ADMIN`
-
-### 4. Frontend Setup
-
-```bash
-cd ..  # Back to root directory
-npm install
-```
-
-Create `.env.local` file in root directory:
-
-```env
-# Backend API URL
-VITE_API_URL=http://localhost:5000
-
-# Clerk Configuration
-VITE_CLERK_PUBLISHABLE_KEY=your_clerk_publishable_key_here
-```
-
-### 5. Start MongoDB
-
-Make sure MongoDB is running:
-
-```bash
-# If using local MongoDB
-mongod
-
-# Or use MongoDB Atlas cloud database
-# Update MONGO_URL in backend/.env with your Atlas connection string
-```
-
-### 6. Run the Application
-
-**Terminal 1 - Backend:**
-```bash
-cd backend
-npm start
-```
-
-**Terminal 2 - Frontend:**
-```bash
+# 3. Run both (API on :4000, web on :5173 with /api proxied)
 npm run dev
 ```
 
-The application will be available at:
-- Frontend: http://localhost:5173
-- Backend API: http://localhost:5000
+Open http://localhost:5173/app, sign in, create a workspace, add a product, create
+a batch and download the labels. Scan one with your phone (or open its link from
+the CSV) to see the shopper page.
 
-## API Endpoints
+### Tests
 
-### Authentication (Clerk-based)
-- `GET /auth/profile` - Get current user profile
-- `PUT /auth/role` - Update user role (Admin only)
-
-### Medicine Management
-- `GET /medicine/list` - Get all medicines (with optional filters)
-- `POST /medicine/register` - Register new medicine (Manufacturer only)
-- `POST /medicine/transfer/:batchID` - Transfer ownership
-- `POST /medicine/block/:batchID` - Block medicine (Admin only)
-- `GET /medicine/qrcode/:batchID` - Generate QR code
-- `GET /medicine/verify/:batchID?sig=xxx` - Verify medicine (Public)
-
-### Admin
-- `GET /logs` - Get scan logs (Admin only)
-- `GET /health` - Health check endpoint
-
-## User Roles
-
-1. **MANUFACTURER** - Can register medicines and transfer ownership
-2. **DISTRIBUTOR** - Can transfer medicines in the supply chain
-3. **PHARMACY** - Can receive and transfer medicines to customers
-4. **CUSTOMER** - Can view and verify medicines
-5. **ADMIN** - Can block medicines and view logs
-
-## Security Features
-
-- ✅ Clerk-based authentication with session tokens
-- ✅ Role-based access control (RBAC)
-- ✅ QR code signature verification
-- ✅ CORS protection
-- ✅ Input validation
-- ✅ Secure MongoDB connections
-
-## Development Notes
-
-### Setting User Roles
-
-Since we're using Clerk for authentication, user roles are stored in Clerk's user metadata:
-
-1. **Via Clerk Dashboard:**
-   - Go to Users → Select User → Metadata
-   - Add to Public Metadata: `{ "role": "MANUFACTURER" }`
-
-2. **Via API (Admin only):**
-   ```bash
-   PUT /auth/role
-   Body: { "userId": "user_xxx", "role": "MANUFACTURER" }
-   ```
-
-### Database Schema
-
-**Medicine Schema:**
-```javascript
-{
-  batchID: String (unique),
-  name: String,
-  manufacturer: String,
-  mfgDate: String,
-  expDate: String,
-  currentOwner: String (email),
-  status: String (ACTIVE/BLOCKED),
-  ownerHistory: [{ owner, role, time }],
-  createdAt: Date
-}
+```bash
+npm test          # server API + unit tests, web unit tests
+npm run typecheck
 ```
 
-**ScanLog Schema:**
-```javascript
-{
-  batchID: String,
-  result: String,
-  scanner: String,
-  time: Date
-}
-```
+Server tests start an in-memory MongoDB via `mongodb-memory-server` (downloaded on
+first run). Set `MONGO_TEST_URI` to use an existing MongoDB instead, or
+`MONGOMS_SYSTEM_BINARY` to point at a local `mongod`.
 
-## Improvements Made
+Covered: encryption at rest, Ed25519 signing and tamper detection, code parsing,
+CSV formula-injection guard, env validation, CORS allow/deny, security headers,
+rate limiting, query-injection attempts, tenant isolation between brands, roles,
+batch generation and signature checks on every unit, PDF/CSV export, CSV import
+validation, the full scan → claim → duplicate flow, multi-city alerts, forged
+codes, recalls, phone capture with consent, and dashboard aggregates.
 
-1. ✅ **Replaced JWT with Clerk** - More secure, managed authentication
-2. ✅ **Added API service layer** - Centralized API calls in frontend
-3. ✅ **Improved error handling** - Better error messages and logging
-4. ✅ **Added validation** - Input validation for all endpoints
-5. ✅ **Added health check** - Monitor API status
-6. ✅ **Improved CORS** - Configurable CORS for production
-7. ✅ **Added .gitignore** - Prevent committing sensitive files
-8. ✅ **Better response format** - Consistent API responses with `success` field
-9. ✅ **Enhanced documentation** - Comprehensive README and code comments
+## Security notes
 
-## Future Enhancements
+- **No secrets in git.** All secrets come from env vars and are validated at boot
+  (`server/src/config/env.ts`). Only `.env.example` files are committed.
+  `node_modules` is no longer tracked.
+- **Rotate the old v1 secrets.** The v1 `QR_SECRET` and `JWT_SECRET` values were
+  committed in git history. v2 uses neither, but treat them as public: replace
+  them anywhere they're still used, and consider purging them from history.
+- **CORS** allows only the origins in `CORS_ORIGINS`; production refuses `*`.
+- **Rate limits**: 30 requests/min per IP on public scan endpoints, 300/min per
+  signed-in user elsewhere. Set `TRUST_PROXY=1` behind a CDN so limits use the
+  real client IP.
+- **Input handling**: every request body and query is parsed with zod into plain
+  values before it reaches MongoDB, so operator injection (`{"$gt": ""}`) and
+  regex injection aren't possible. Search terms are regex-escaped. Text is stripped
+  of control characters; React escapes on render. CSV exports neutralise
+  spreadsheet formulas.
+- **Tenant isolation**: every brand route goes through `requireMembership`, and
+  every query is scoped with `brandScope(req)`. Non-members get 404, so workspace
+  IDs can't be probed. Tests check this for each resource.
+- **Privacy**: IPs and device IDs are stored only as keyed hashes
+  (`HASH_PEPPER`). Phone numbers are optional, need explicit consent, are
+  AES-256-GCM encrypted, shown masked, and exportable only by owners. Browser
+  location is never requested; city comes from CDN headers.
 
-- [ ] Add email notifications via Clerk
-- [ ] Implement blockchain for immutable records
-- [ ] Add analytics dashboard
-- [ ] Mobile app with QR scanner
-- [ ] Multi-language support
-- [ ] Export data to PDF/Excel
-- [ ] Two-factor authentication
-- [ ] Real-time notifications with WebSockets
+## Deploying
 
-## Troubleshooting
+- **Web**: any static host. `web/vercel.json` is ready for Vercel (set the root
+  directory to `web`, and `VITE_API_URL` to your API URL).
+- **API**: any Node host (Render, Railway, Fly.io…): `npm ci && npm run build
+  --workspace server`, then `npm start --workspace server`. Set
+  `NODE_ENV=production` and all variables from `server/.env.example`.
+- **Scan locations** come from CDN geo headers. Put the API behind Cloudflare
+  (enable "Add visitor location headers") or Vercel; otherwise scans are recorded
+  as "Unknown location" and the map stays empty.
 
-**MongoDB Connection Issues:**
-- Ensure MongoDB is running
-- Check connection string in `.env`
-- Try using MongoDB Atlas if local connection fails
+## Not in v1 (planned)
 
-**Clerk Authentication Issues:**
-- Verify Clerk keys are correct
-- Check that user has role set in metadata
-- Clear browser cache and cookies
-
-**CORS Issues:**
-- Update FRONTEND_URL in backend `.env`
-- Check backend CORS configuration
-
-## License
-
-ISC
-
-## Contributors
-
-Built with ❤️ for safer medicine supply chains
+- Blockchain anchoring and AI fraud scoring (deliberately left out for now)
+- Email invites for teammates (today you add a teammate by their Clerk user ID)
+- Signing key rotation UI
+- SMS/WhatsApp follow-ups to consented customers
